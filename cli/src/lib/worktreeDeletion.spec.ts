@@ -3,8 +3,26 @@ import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { FOLDER_NOT_ANSWERING } from './workspaceCheck.js'
 import { inspectWorkspace, inspectWorktree, removeReviewedWorktree, worktreeAnswers, type WorkspaceTarget } from './worktreeDeletion.js'
+
+/** Computers that do not answer, every folder on them as the folder check says (lib/folderCheck.ts), and every path a
+ *  call was made on: the rest is the real one. */
+const dead = vi.hoisted(() => new Set<string>())
+const asked = vi.hoisted((): string[] => [])
+vi.mock('./folderCheck.js', async (real) => {
+  const actual = await real<typeof import('./folderCheck.js')>()
+  const answer = (check: (path: string) => Promise<'folder' | 'missing' | 'not-answering'>) =>
+    async (path: string) => [...dead].some((host) => path.includes(host)) ? 'not-answering' as const : check(path)
+  return { ...actual, checkFolder: answer(actual.checkFolder), checkFolderAgain: answer(actual.checkFolderAgain) }
+})
+vi.mock('node:fs/promises', async (real) => {
+  const actual = await real<typeof import('node:fs/promises')>()
+  const counted = <Call extends (path: string, ...rest: never[]) => unknown>(call: Call) =>
+    ((path: string, ...rest: never[]) => { asked.push(String(path)); return call(path, ...rest) }) as Call
+  return { ...actual, realpath: counted(actual.realpath), stat: counted(actual.stat), lstat: counted(actual.lstat) }
+})
 
 const exec = promisify(execFile)
 describe('explicit worktree deletion', { timeout: 30_000 }, () => {
@@ -24,7 +42,11 @@ describe('explicit worktree deletion', { timeout: 30_000 }, () => {
     await git(repo, 'worktree', 'add', '--quiet', '-b', 'feature', tree)
     session = { cwd: tree }
   })
-  afterEach(() => rm(root, { recursive: true, force: true }))
+  afterEach(async () => {
+    dead.clear()
+    asked.length = 0
+    await rm(root, { recursive: true, force: true })
+  })
 
   it('describes full working, worktree and main paths without changing files, including subfolders', async () => {
     await mkdir(join(tree, 'src'))
@@ -40,6 +62,18 @@ describe('explicit worktree deletion', { timeout: 30_000 }, () => {
     expect(shared.reason).toContain('Another harness')
     expect(await exists(tree)).toBe(true)
     expect(await git(repo, 'show', 'feature:source')).toBe('keep main')
+  })
+
+  it('asks nothing of a folder on a computer that does not answer (Windows), its own or another harness\'s', async () => {
+    // Harness Monitor's Delete preview describes every harness at once: on Windows the workspaces service runs in the
+    // core's process, where each call on a share whose computer does not answer holds a pool thread for 43 s.
+    const HOST = '192.0.2.1', AWAY = `//${HOST}/x/p`
+    dead.add(HOST)
+    expect(await inspectWorkspace({ cwd: AWAY }, [])).toEqual({ kind: 'unavailable', path: AWAY, canDelete: false, reason: FOLDER_NOT_ANSWERING })
+    await expect(inspectWorktree({ cwd: AWAY }, [])).rejects.toThrow(FOLDER_NOT_ANSWERING)
+    // Another harness's folder there is compared as it was saved.
+    expect(await inspectWorktree(session, [AWAY])).toMatchObject({ path: tree, main: repo })
+    expect(asked.filter((path) => path.includes(HOST))).toEqual([])
   })
 
   it('removes the reviewed linked checkout and ignored output, retaining main and its branch', async () => {
