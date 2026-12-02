@@ -101,3 +101,26 @@ Plain-English check before the final approval.
 - Fixing why a store stops answering. That is the engine's or the disk's problem. This change
   only makes it visible.
 - The other engine readers, which don't use this seed path.
+
+## Result (2026-12-02)
+
+- **Shipped on this branch:** 2ffb6b2b8, a shared `unseededLog` tracker in
+  `cli/src/lib/sqlitePage.ts`, wired into the four readers' `seed()`, with a helper spec and one
+  case per reader spec.
+- **Checks:** the plan review found four gaps, all folded into the plan before approval. QA passed:
+  the new tests fail before the change and pass after, and the typecheck, architecture specs and
+  local checks pass. Security was clear, and the audit approved with no findings.
+- **Full suite on this machine:** 36 spec files fail, the same files with the same counts with and
+  without the change. The causes are this machine (umask 0002, no `zip`, macOS-only cases).
+- **Upstream branch:** `fix-reader-unseeded-log-4187`, the fix alone cherry-picked onto upstream
+  `main` bbe4d48a1. Its specs pass there (226 tests), and upstream's local checks say none is
+  required.
+- **Decisions:**
+  - Count tries, not database reads, because one try can be several reads.
+  - Keep a tracker per reader rather than a module-level set, so a reader opened again starts
+    fresh.
+  - A `seed()` that throws is left as before: the issue asks only about a store that never answers.
+- **Rejected findings:** none. QA's should-fix (a throw is not counted) was already in the plan's
+  Risks, and it is stated in the upstream description as a known limit.
+- **Open:** upstream paused #4187 on 2026-11-12. Sean asked on the issue on 2026-12-02 whether that
+  still holds; no answer yet.
